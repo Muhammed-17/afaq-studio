@@ -986,14 +986,14 @@ function stripBasmalah(text, surah, ayah){
   for(var i=0;i<prefixes.length;i++){ if(text.indexOf(prefixes[i])===0) return text.slice(prefixes[i].length).replace(/^[ ۖۗ]+/,""); }
   return text;
 }
-async function fetchTexts(){
+async function fetchTexts(surah, from, to){
   var out=[];
-  for(var a=S.from;a<=S.to;a++){
-    var k=S.surah+":"+a;
+  for(var a=from;a<=to;a++){
+    var k=surah+":"+a;
     try{
-      var r=await fetch("https://api.alquran.cloud/v1/ayah/"+S.surah+":"+a+"/quran-uthmani");
+      var r=await fetch("https://api.alquran.cloud/v1/ayah/"+surah+":"+a+"/quran-uthmani");
       var j=await r.json();
-      if(j && j.data && j.data.text){ out.push(stripBasmalah(j.data.text, S.surah, a)); continue; }
+      if(j && j.data && j.data.text){ out.push(stripBasmalah(j.data.text, surah, a)); continue; }
       throw new Error("bad");
     }catch(e){
       if(FALLBACK[k]){ out.push(FALLBACK[k]); continue; }
@@ -1002,10 +1002,14 @@ async function fetchTexts(){
   }
   return out;
 }
+var loadVerseSeq=0;
 async function loadVerse(fromUser){
+  var seq=++loadVerseSeq, surah=S.surah, from=S.from, to=S.to;
   setStatus($("verseStatus"),"جارٍ تحميل نص الآيات…","");
   try{
-    S.texts = await fetchTexts();
+    var texts = await fetchTexts(surah, from, to);
+    if(seq!==loadVerseSeq) return; /* اختيار أحدث سبق هذا الجلب — نتيجته وحدها تُعتمد */
+    S.texts = texts; S.textsKey = surah+":"+from+":"+to;
     if(curLibItem && curLibItem.disp && curLibItem.surah===S.surah && curLibItem.from===S.from && curLibItem.to===S.to && curLibItem.disp.length===S.texts.length) S.texts=curLibItem.disp.slice();
     S.buffers=[]; S.durations=[]; S.total=0; S.loadedKey="";
     if(audioMode==="up" && customAudio.buffer){ S.buffers=[customAudio.buffer]; S.durations=[customAudio.dur]; S.total=customAudio.dur; }
@@ -1028,28 +1032,36 @@ function audioCtx(){
   return AC;
 }
 async function ensureAudio(){
-  if(audioMode==="up"){
-    if(!customAudio.buffer) throw new Error("لم تختر ملف الصوت بعد — ارفعه من خطوة «القارئ» أو اختر قارئًا من مكتبة الأصوات");
-    S.buffers=[customAudio.buffer]; S.durations=[customAudio.dur]; S.total=customAudio.dur; S.loadedKey="custom";
-    setStatus($("playStatus"),"صوتك الخاص جاهز — المدة "+fmtTime(S.total),"ok");
+  /* لقطة ثابتة للاختيار قبل أي جلب: تغيير الآية/القارئ أثناء التحميل
+     لا يخلط تلاوة قديمة باختيار جديد — تُعاد المحاولة للاختيار الحالي،
+     ولا تُعتمد النتيجة إلا إذا ظلّت مطابقة له عند وصولها */
+  while(true){
+    if(audioMode==="up"){
+      if(!customAudio.buffer) throw new Error("لم تختر ملف الصوت بعد — ارفعه من خطوة «القارئ» أو اختر قارئًا من مكتبة الأصوات");
+      S.buffers=[customAudio.buffer]; S.durations=[customAudio.dur]; S.total=customAudio.dur; S.loadedKey="custom";
+      setStatus($("playStatus"),"صوتك الخاص جاهز — المدة "+fmtTime(S.total),"ok");
+      updateTimeLabel();
+      return;
+    }
+    if(S.loadedKey===key() && S.buffers.length) return;
+    var surah=S.surah, from=S.from, to=S.to, reciter=S.reciter, wantKey=key();
+    var ctx=audioCtx(), bufs=[], durs=[];
+    setStatus($("playStatus"),"جارٍ تحميل التلاوة…","");
+    for(var a=from;a<=to;a++){
+      var url="https://everyayah.com/data/"+reciter+"/"+pad3(surah)+pad3(a)+".mp3";
+      var res=await fetch(url);
+      if(!res.ok) throw new Error("تعذّر تحميل تلاوة الآية "+a);
+      var buf=await ctx.decodeAudioData(await res.arrayBuffer());
+      bufs.push(buf); durs.push(buf.duration);
+    }
+    if(audioMode!=="lib" || key()!==wantKey) continue; /* الاختيار تغيّر أثناء الجلب — النتيجة لا تخصّه */
+    S.buffers=bufs; S.durations=durs;
+    S.total=durs.reduce(function(s,d){return s+d;},0);
+    S.loadedKey=wantKey;
+    setStatus($("playStatus"),"التلاوة جاهزة — المدة "+fmtTime(S.total),"ok");
     updateTimeLabel();
     return;
   }
-  if(S.loadedKey===key() && S.buffers.length) return;
-  var ctx=audioCtx(), bufs=[], durs=[];
-  setStatus($("playStatus"),"جارٍ تحميل التلاوة…","");
-  for(var a=S.from;a<=S.to;a++){
-    var url="https://everyayah.com/data/"+S.reciter+"/"+pad3(S.surah)+pad3(a)+".mp3";
-    var res=await fetch(url);
-    if(!res.ok) throw new Error("تعذّر تحميل تلاوة الآية "+a);
-    var buf=await ctx.decodeAudioData(await res.arrayBuffer());
-    bufs.push(buf); durs.push(buf.duration);
-  }
-  S.buffers=bufs; S.durations=durs;
-  S.total=durs.reduce(function(s,d){return s+d;},0);
-  S.loadedKey=key();
-  setStatus($("playStatus"),"التلاوة جاهزة — المدة "+fmtTime(S.total),"ok");
-  updateTimeLabel();
 }
 function fmtTime(s){ if(!isFinite(s)||s<=0) return "—"; var m=Math.floor(s/60), ss=Math.round(s%60); return (m>0? m+" د و ":"")+ss+" ث"; }
 function updateTimeLabel(){
@@ -1443,28 +1455,41 @@ $("recBtn").addEventListener("click", async function(){
     var chunks=[], rec=new MediaRecorder(combined, {mimeType:mime, videoBitsPerSecond:8000000});
     rec.ondataavailable=function(e){ if(e.data.size) chunks.push(e.data); };
     var recDone=new Promise(function(res){ rec.onstop=res; });
+    /* لقطة الاختيار الذي سيُسجَّل فعلًا: الصوت يُلتقط عند البدء بينما الرسم
+       يقرأ الاختيار الحي كل إطار، فأي تغيير أثناء التسجيل يصنع فيديو هجينًا
+       (تلاوة قديمة تحت نص جديد) — نرصده ونوقف التسجيل بدل اعتماده */
+    var recStartSig=recSig(), recStartName="afaq-"+S.surah+"-"+S.from+(S.to>S.from?"-"+S.to:"");
+    var recChanged=false;
     drawFrame(ctx,1080,1920,0);
     rec.start(250);
     $("recWrap").classList.add("show"); $("outWrap").style.display="none";
     setStatus($("playStatus"),"جارٍ التسجيل…","");
     var drawTimer=setInterval(function(){
+      if(!recChanged && recSig()!==recStartSig){ recChanged=true; if(play.active) finishPlayback(); return; }
       if(!play.t0) return;
       var t=AC.currentTime - play.t0;
       drawFrame(ctx,1080,1920,Math.max(0,t));
     }, 1000/30);
     await startPlayback("rec", dest, null);
+    if(recChanged && play.active) finishPlayback(); /* التغيير وقع أثناء تجهيز التشغيل قبل أن يبدأ */
     await new Promise(function(res){
       var chk=setInterval(function(){ if(!play.active){ clearInterval(chk); res(); } },200);
     });
     clearInterval(drawTimer);
-    drawFrame(ctx,1080,1920,totalDur());
+    if(!recChanged) drawFrame(ctx,1080,1920,totalDur());
     rec.stop(); await recDone;
     $("recWrap").classList.remove("show");
+    if(recChanged || recSig()!==recStartSig){
+      lastRec=null;
+      setStatus($("playStatus"),"تغيّر الاختيار أثناء التسجيل فأُوقف ولم يُعتمد — أكمل اختيارك ثم سجّل من جديد","err");
+      btn.disabled=false;
+      return;
+    }
     var blob=new Blob(chunks, {type:mime.split(";")[0]});
     var url=URL.createObjectURL(blob);
     var ext = mime.indexOf("mp4")>=0 ? "mp4" : "webm";
-    var fname="afaq-"+S.surah+"-"+S.from+(S.to>S.from?"-"+S.to:"")+"."+ext;
-    lastRec={blob:blob, mime:mime, fname:fname, sig:recSig()};
+    var fname=recStartName+"."+ext;
+    lastRec={blob:blob, mime:mime, fname:fname, sig:recStartSig};
     $("outVideo").src=url;
     var dl=$("dlLink"); dl.href=url; dl.setAttribute("download", fname);
     $("outWrap").style.display="block";
@@ -2120,6 +2145,7 @@ function pubEdited(field){
 }
 function updatePublish(force){
   if(!S.texts.length) return;
+  if(S.textsKey && S.textsKey!==S.surah+":"+S.from+":"+S.to) return; /* النص لم يصل بعد للآية الحالية — لا وصف مختلط */
   var opt=reciterOpt(), name=SURAHS[S.surah-1];
   var useUp = audioMode==="up" && !!customAudio.name;
   var hook=$("hookInput").value.trim() || S.texts[0].split(/\s+/).slice(0,5).join(" ");
@@ -2148,10 +2174,11 @@ var YT_SCOPE="https://www.googleapis.com/auth/youtube.upload";
 var ytToken=null, ytTokenExp=0, ytTokenClient=null, ytGisPromise=null, ytBusy=false;
 /* بصمة الإعدادات الحالية — تُقارن ببصمة آخر تسجيل لمعرفة إن كان الفيديو الجاهز يطابق الاختيارات */
 function recSig(){
-  var bgSig=S.bg.type+":"+(S.bg.custom ? "custom" : (S.bg.id||S.bg.src||""));
+  var bgSig=S.bg.type+":"+(S.bg.custom ? (upState.url||S.bg.src||"custom") : (S.bg.id||S.bg.src||""));
   var tlSig=tlActive() ? TL.clips.map(function(c){ return (c.kind||"")+":"+(c.src||c.srcUrl||"")+":"+(c.dur||5); }).join(",") : "single";
   var colEl=document.querySelector('input[name="textColor"]:checked');
-  return [key(), audioMode, bgSig, tlSig, $("fontRange").value, colEl?colEl.value:"", $("dimRange").value,
+  return [key(), audioMode, audioMode==="up" ? customAudio.name+":"+customAudio.dur : "", bgSig, tlSig,
+    $("fontRange").value, colEl?colEl.value:"", $("dimRange").value, $("upZoom").checked,
     $("showHook").checked, $("showMark").checked, $("showEnd").checked, $("hlWords").checked, $("hookInput").value].join("|");
 }
 function loadGis(){
